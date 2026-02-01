@@ -1,0 +1,4 @@
+SQLAlchemy>=2.0.0
+pydantic>=2.0.0
+contextvars>=2.4
+typing-extensions>=4.0.0
