@@ -1,23 +1,46 @@
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from sqlalchemy.orm import Session
 
 from .....core.container import container
 from .....core.context import Context
-from .....core.types import Record
+from .....core.types import Record, PolicyIntent, PolicyAction, CoreResources
 from .....core.interfaces.events import EventBus
 from .....core.interfaces.crud import RecordInterface
+from .....core.interfaces.policy import PolicyService as PolicyServiceInterface
 from ...repository import CrudRepository
 from ...validators import validate_module_exists, validate_record_input
 from ...mappers import map_fields_to_columns, map_columns_to_data
 from ...events import RECORD_CREATED, RECORD_UPDATED, RECORD_DELETED
 from ...schema import Module
+from dynamic_platform.engines.policy.exceptions import AuthorizationError
 
 class RecordCrudEngine(RecordInterface):
     """Main CRUD service implementing the RecordInterface for records"""
 
-    def __init__(self, session: Session, repository: CrudRepository):
+    def __init__(
+        self,
+        session: Session,
+        repository: CrudRepository,
+        policy_service: PolicyServiceInterface,
+    ):
         self.session: Session = session
         self.repository = repository
+        self.policy_service = policy_service
+
+    def _evaluate_record_policy(
+        self, action: PolicyAction, module_id: str, record_id: Optional[str] = None
+    ):
+        """Evaluate policy for record ops; raises AuthorizationError if denied. Returns decision when allowed."""
+        intent = PolicyIntent(
+            action=action,
+            resource=CoreResources.RECORD,
+            module_id=module_id,
+            record_id=record_id,
+        )
+        decision = self.policy_service.evaluate(intent)
+        if not decision.allow:
+            raise AuthorizationError("Access denied")
+        return decision
 
     def create(self, module: str, data: Dict[str, Any]) -> Record:
         """Create a new record"""
@@ -27,22 +50,25 @@ class RecordCrudEngine(RecordInterface):
         modules = self.session.query(Module).all()
         module_obj = validate_module_exists(module, modules)
 
-        # 2. Get fields for the module
+        # 2. Policy check (before DB)
+        self._evaluate_record_policy(PolicyAction.CREATE, module_obj.id)
+
+        # 3. Get fields for the module
         fields = self.repository.get_fields_for_module(module_obj.id)
 
-        # 3. Validate input data (strict string parsing)
+        # 4. Validate input data (strict string parsing)
         validated_data = validate_record_input(module, data, fields, apply_defaults=True)
 
-        # 4. Evaluate Formulas (Write-Time)
+        # 5. Evaluate Formulas (Write-Time)
         validated_data = self._evaluate_formulas(module_obj.id, validated_data, fields)
 
-        # 5. Map fields to columns
+        # 6. Map fields to columns
         column_data = map_fields_to_columns(validated_data, fields)
 
-        # 5. Persist record
+        # 7. Persist record
         record_orm = self.repository.insert_record(module_obj.id, column_data, ctx.user_id)
 
-        # 6. Build domain object
+        # 8. Build domain object
         domain_record = Record(
             id=record_orm.id,
             module=module,
@@ -53,7 +79,7 @@ class RecordCrudEngine(RecordInterface):
             updated_by=record_orm.updated_by,
         )
 
-        # 7. Emit event
+        # 9. Emit event
         # TODO: Implement event bus
         # event_bus = container.resolve(EventBus)
         # event_bus.publish(
@@ -75,16 +101,25 @@ class RecordCrudEngine(RecordInterface):
         modules = self.session.query(Module).all()
         module_obj = validate_module_exists(module, modules)
 
-        # 2. Get record
+        # 2. Policy check (before DB)
+        decision = self._evaluate_record_policy(PolicyAction.READ, module_obj.id, record_id)
+
+        # 3. Get record
         record_orm = self.repository.get_record(module_obj.id, record_id)
 
-        # 3. Get fields and map back to data
+        # 4. Get fields and map back to data
         fields = self.repository.get_fields_for_module(module_obj.id)
         data = map_columns_to_data(record_orm, fields)
 
-        # No runtime formula evaluation anymore!
+        # 5. Field-level masking
+        if decision and (decision.denied_fields or decision.allowed_fields):
+            if decision.denied_fields:
+                for k in decision.denied_fields:
+                    data.pop(k, None)
+            if decision.allowed_fields is not None:
+                data = {k: v for k, v in data.items() if k in decision.allowed_fields}
 
-        # 4. Build domain object
+        # 6. Build domain object
         return Record(
             id=record_orm.id,
             module=module,
@@ -103,13 +138,16 @@ class RecordCrudEngine(RecordInterface):
         modules = self.session.query(Module).all()
         module_obj = validate_module_exists(module, modules)
 
-        # 2. Get fields for the module
+        # 2. Policy check (before DB)
+        self._evaluate_record_policy(PolicyAction.UPDATE, module_obj.id, record_id)
+
+        # 3. Get fields for the module
         fields = self.repository.get_fields_for_module(module_obj.id)
 
-        # 3. Validate input data
+        # 4. Validate input data
         validated_data = validate_record_input(module, data, fields, apply_defaults=False)
 
-        # 4. Merge with existing data and Evaluate Formulas (Write-Time)
+        # 5. Merge with existing data and Evaluate Formulas (Write-Time)
         # Fetch current record to merge data for formula calculation
         current_record_orm = self.repository.get_record(module_obj.id, record_id)
         current_data = map_columns_to_data(current_record_orm, fields)
@@ -127,13 +165,13 @@ class RecordCrudEngine(RecordInterface):
             if f.type == 'formula' and f.name in final_data_with_formulas:
                 validated_data[f.name] = final_data_with_formulas[f.name]
 
-        # 5. Map fields to columns
+        # 6. Map fields to columns
         column_data = map_fields_to_columns(validated_data, fields)
 
-        # 5. Update record
+        # 7. Update record
         record_orm = self.repository.update_record(record_id, column_data, ctx.user_id)
         
-        # 6. Re-fetch data for response (including formulas)
+        # 8. Re-fetch data for response (including formulas)
         # We could use the validated_data, but for consistency with read/list lets re-construct
         # Or just evaluate formulas on the updated data?
         # Better to re-use read logic or manually evaluate.
@@ -151,7 +189,7 @@ class RecordCrudEngine(RecordInterface):
         full_data = map_columns_to_data(record_orm, fields)
         # Formulas are already calculated and persisted in DB columns during update_record
         
-        # 7. Build domain object
+        # 9. Build domain object
         domain_record = Record(
             id=record_orm.id,
             module=module,
@@ -162,7 +200,7 @@ class RecordCrudEngine(RecordInterface):
             updated_by=record_orm.updated_by,
         )
 
-        # 8. Emit event
+        # 10. Emit event
         event_bus = container.resolve(EventBus)
         event_bus.publish(
             RECORD_UPDATED,
@@ -183,10 +221,13 @@ class RecordCrudEngine(RecordInterface):
         modules = self.session.query(Module).all()
         module_obj = validate_module_exists(module, modules)
 
-        # 2. Delete record
+        # 2. Policy check (before DB)
+        self._evaluate_record_policy(PolicyAction.DELETE, module_obj.id, record_id)
+
+        # 3. Delete record
         self.repository.delete_record(module_obj.id, record_id)
 
-        # 3. Emit event
+        # 4. Emit event
         event_bus = container.resolve(EventBus)
         event_bus.publish(
             RECORD_DELETED,
@@ -205,13 +246,26 @@ class RecordCrudEngine(RecordInterface):
         modules = self.session.query(Module).all()
         module_obj = validate_module_exists(module, modules)
 
-        # 2. Get records
-        record_orms = self.repository.list_records(module_obj.id, filters, page, page_size)
+        # 2. Policy check (before DB); list returns empty if deny
+        intent = PolicyIntent(
+            action=PolicyAction.READ,
+            resource=CoreResources.RECORD,
+            module_id=module_obj.id,
+        )
+        decision = self.policy_service.evaluate(intent)
+        if not decision.allow:
+            return []
+        record_filter = decision.record_filter
 
-        # 3. Get fields for mapping
+        # 3. Get records (with policy record_filter if any)
+        record_orms = self.repository.list_records(
+            module_obj.id, filters, page, page_size, record_filter=record_filter
+        )
+
+        # 4. Get fields for mapping
         fields = self.repository.get_fields_for_module(module_obj.id)
         
-        # 4. Build domain objects
+        # 5. Build domain objects
         records = []
         for record_orm in record_orms:
             data = map_columns_to_data(record_orm, fields)
@@ -236,12 +290,24 @@ class RecordCrudEngine(RecordInterface):
         modules = self.session.query(Module).all()
         module_obj = validate_module_exists(module, modules)
 
-        # 2. Get fields for mapping
+        # 2. Policy check (before DB); return empty if deny
+        intent = PolicyIntent(
+            action=PolicyAction.READ,
+            resource=CoreResources.RECORD,
+            module_id=module_obj.id,
+        )
+        decision = self.policy_service.evaluate(intent)
+        if not decision.allow:
+            return []
+        record_filter = decision.record_filter
+
+        # 3. Get fields for mapping
         fields = self.repository.get_fields_for_module(module_obj.id)
 
-        # 3. Perform search
-        # Search returns dicts with data (Formula values are already in columns)
-        results = self.repository.search(module_obj.id, query, limit, offset)
+        # 4. Perform search (with policy record_filter if any)
+        results = self.repository.search(
+            module_obj.id, query, limit, offset, record_filter=record_filter
+        )
 
         return results
 

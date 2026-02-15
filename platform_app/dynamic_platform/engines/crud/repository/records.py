@@ -2,7 +2,7 @@ from sqlalchemy import select, update, delete, and_, desc
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from datetime import datetime
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 import uuid
 
 from ..schema import Record, Field, RelatedRecord
@@ -82,9 +82,12 @@ class RecordRepositoryMixin:
         return record
 
     def list_records(self, module_id: str, filters: Dict[str, Any] = None,
-                    page: int = 1, page_size: int = 50) -> List[Record]:
-        """List records with optional filters and pagination"""
+                    page: int = 1, page_size: int = 50,
+                    record_filter: Optional[Any] = None) -> List[Record]:
+        """List records with optional filters, pagination, and policy record_filter."""
         conditions = [Record.module_id == module_id]
+        if record_filter is not None:
+            conditions.append(record_filter)
 
         if filters:
             # Get fields to map field names to column names
@@ -129,8 +132,9 @@ class RecordRepositoryMixin:
         if result.rowcount == 0:
             raise RecordNotFound(record_id, "unknown")
 
-    def search(self, module_id: str, query: Dict[str, Any], limit: int = 100, offset: int = 0) -> List[Dict[str, Any]]:
-        """Search records based on field values"""
+    def search(self, module_id: str, query: Dict[str, Any], limit: int = 100, offset: int = 0,
+               record_filter: Optional[Any] = None) -> List[Dict[str, Any]]:
+        """Search records based on field values, with optional policy record_filter."""
         try:
             # Get field definitions
             fields = self.session.query(Field).filter(Field.module_id == module_id).all()
@@ -138,6 +142,8 @@ class RecordRepositoryMixin:
 
             # Build dynamic where conditions
             conditions = [Record.module_id == module_id]
+            if record_filter is not None:
+                conditions.append(record_filter)
 
             for field_name, search_value in query.items():
                 if field_name in field_map:

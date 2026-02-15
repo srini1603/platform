@@ -618,8 +618,12 @@ This architecture provides a solid foundation for building scalable, maintainabl
 **core/interfaces/events.py**
 - `EventBus`: Abstract interface for publish/subscribe event system with publish() and subscribe() methods
 
-**core/interfaces/audit.py, iam.py, policy.py, storage.py, workflow.py**
-- Empty interface files (placeholders for future audit, identity, policy, storage, and workflow features)
+**core/interfaces/policy.py**
+- `PolicyService`: Runtime evaluation — `evaluate(intent) -> PolicyDecision`
+- `PolicyAdminService`: Policy CRUD — create_policy, update_policy, delete_policy, list_policies
+
+**core/interfaces/audit.py, iam.py, storage.py, workflow.py**
+- Empty interface files (placeholders for future audit, identity, storage, and workflow features)
 
 ### CRUD Engine Files
 
@@ -656,6 +660,25 @@ This architecture provides a solid foundation for building scalable, maintainabl
 **engines/crud/service/PicklistService.py**
 - `PicklistService` class: Service implementing PicklistInterface for picklist value management
 
+### Policy Engine Files
+
+**engines/policy/schema.py**
+- SQLAlchemy models on CRUD `Base`: `Policy`, `PolicySubject`, `PolicyCondition`, `PolicyFieldPermission`
+- One policy row = one atomic rule (effect, action, resource, priority, module_id nullable for global)
+
+**engines/policy/repository.py**
+- `PolicyRepository`: get_candidate_policies, get_policy_by_id, list_policies, insert_policy, update_policy, delete_policy
+
+**engines/policy/compiler.py**
+- `build_policy_condition_expression`, `build_policy_filter`: structured conditions → SQLAlchemy expressions (no raw SQL)
+
+**engines/policy/service.py**
+- `PolicyEngine`: Implements `PolicyService.evaluate()` and `PolicyAdminService` (create/update/delete/list)
+- DENY overrides ALLOW; record_filter from ALLOW policies combined with OR; field permissions merged per spec
+
+**engines/policy/exceptions.py**
+- `AuthorizationError`, `PolicyNotFound`, `PolicyException`
+
 ### Transport Layer
 
 **transport/crud_handlers.py**
@@ -667,7 +690,7 @@ This architecture provides a solid foundation for building scalable, maintainabl
 ### Bootstrap
 
 **bootstrap/local.py**
-- Dependency injection setup: Registers all service implementations with the container
+- Dependency injection setup: Registers policy (PolicyRepository, PolicyService, PolicyAdminService) then CRUD engines (Module, Field, Picklist, Layout, Record). Policy tables created with `Base.metadata.create_all`.
 
 ### Root Files
 
@@ -684,10 +707,3 @@ This architecture provides a solid foundation for building scalable, maintainabl
 - Project configuration with build settings, dependencies, and development tools (pytest, black, mypy, etc.)
 
 ### Empty Directories
-
-**apps/**
-- Placeholder for application-specific modules
-
-**providers/**
-- Placeholder for external service providers (AWS, GCP, etc.)</content>
-<parameter name="filePath">/Users/gc-dev/Documents/platform/DEVELOPER.md

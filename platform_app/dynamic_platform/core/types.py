@@ -1,9 +1,8 @@
 # core/types.py
 from dataclasses import dataclass
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional, Set
 from datetime import datetime
 from enum import Enum
-from typing import Optional
 
 @dataclass(frozen=True)
 class Record:

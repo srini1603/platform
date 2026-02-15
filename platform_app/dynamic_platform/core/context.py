@@ -1,7 +1,7 @@
 # core/context.py
 
 from dataclasses import dataclass
-from typing import Optional, List
+from typing import Optional, List, Dict
 import contextvars
 
 
@@ -18,6 +18,7 @@ class Context:
     request_id: Optional[str] = None
     source: Optional[str] = None
     schema_name: str = "test"
+    attributes: Optional[Dict[str, str]] = None  # future-safe for policy attribute matching
 
     @staticmethod
     def set(
@@ -28,6 +29,7 @@ class Context:
         request_id: Optional[str] = None,
         source: Optional[str] = None,
         schema_name: str = "test",
+        attributes: Optional[Dict[str, str]] = None,
     ):
         ctx = Context(
             tenant_id=tenant_id,
@@ -36,6 +38,7 @@ class Context:
             request_id=request_id,
             source=source,
             schema_name=schema_name,
+            attributes=attributes,
         )
         return _current_context.set(ctx)
 
